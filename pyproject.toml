@@ -1,0 +1,17 @@
+[project]
+name = "comfyui-whisper-large-v3-repack"
+version = "0.1.0"
+description = "Commercial-friendly Whisper Large V3 transcription nodes for ComfyUI."
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+  "faster-whisper>=1.1.1,<2",
+  "soundfile>=0.12.1",
+]
+
+[project.urls]
+Repository = "https://github.com/endman100/ComfyUI-WhisperLargeV3-Repack"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
