@@ -100,22 +100,20 @@ def _transcribe_path(
 ):
     resolved_device = _resolve_device(device)
     resolved_compute_type = _resolve_compute_type(compute_type, resolved_device)
-    model = _load_model(
-        model_name,
-        resolved_device,
-        resolved_compute_type,
-        _model_cache_dir(),
-    )
-
-    segments, info = model.transcribe(
+    segments, info = _transcribe_with_fallback(
         audio_path,
-        language=(language.strip() or None),
+        model_name,
+        requested_device=device,
+        resolved_device=resolved_device,
+        resolved_compute_type=resolved_compute_type,
+        original_compute_type=compute_type,
+        language=language,
         task=task,
-        beam_size=int(beam_size),
-        vad_filter=bool(vad_filter),
-        word_timestamps=bool(word_timestamps),
-        initial_prompt=(initial_prompt.strip() or None),
-        temperature=float(temperature),
+        beam_size=beam_size,
+        vad_filter=vad_filter,
+        word_timestamps=word_timestamps,
+        initial_prompt=initial_prompt,
+        temperature=temperature,
     )
 
     segment_rows = []
@@ -138,6 +136,72 @@ def _transcribe_path(
     duration = float(getattr(info, "duration", 0.0) or 0.0)
     segments_json = json.dumps(segment_rows, ensure_ascii=False)
     return transcript, detected_language, duration, segments_json
+
+
+def _transcribe_with_fallback(
+    audio_path,
+    model_name,
+    requested_device,
+    resolved_device,
+    resolved_compute_type,
+    original_compute_type,
+    language,
+    task,
+    beam_size,
+    vad_filter,
+    word_timestamps,
+    initial_prompt,
+    temperature,
+):
+    kwargs = {
+        "language": (language.strip() or None),
+        "task": task,
+        "beam_size": int(beam_size),
+        "vad_filter": bool(vad_filter),
+        "word_timestamps": bool(word_timestamps),
+        "initial_prompt": (initial_prompt.strip() or None),
+        "temperature": float(temperature),
+    }
+
+    try:
+        model = _load_model(
+            model_name,
+            resolved_device,
+            resolved_compute_type,
+            _model_cache_dir(),
+        )
+        return model.transcribe(audio_path, **kwargs)
+    except RuntimeError as exc:
+        if not _should_cpu_fallback(exc, requested_device, resolved_device):
+            raise
+
+        _load_model.cache_clear()
+        fallback_compute = (
+            original_compute_type
+            if original_compute_type in {"int8", "float32"}
+            else "int8"
+        )
+        model = _load_model(
+            model_name,
+            "cpu",
+            fallback_compute,
+            _model_cache_dir(),
+        )
+        return model.transcribe(audio_path, **kwargs)
+
+
+def _should_cpu_fallback(exc, requested_device, resolved_device):
+    if requested_device != "auto" or resolved_device != "cuda":
+        return False
+    message = str(exc).lower()
+    cuda_markers = (
+        "cublas",
+        "cudnn",
+        "cuda",
+        "could not load library",
+        "is not found or cannot be loaded",
+    )
+    return any(marker in message for marker in cuda_markers)
 
 
 def _audio_to_temp_wav(audio):

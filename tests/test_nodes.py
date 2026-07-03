@@ -26,14 +26,31 @@ class FakeInfo:
 
 class FakeWhisperModel:
     init_args = None
+    init_calls = []
     transcribe_args = None
+    fail_first_transcribe = False
 
     def __init__(self, *args, **kwargs):
         FakeWhisperModel.init_args = (args, kwargs)
+        FakeWhisperModel.init_calls.append((args, kwargs))
 
     def transcribe(self, *args, **kwargs):
+        if FakeWhisperModel.fail_first_transcribe:
+            FakeWhisperModel.fail_first_transcribe = False
+            raise RuntimeError("Library cublas64_12.dll is not found or cannot be loaded")
         FakeWhisperModel.transcribe_args = (args, kwargs)
         return iter([FakeSegment()]), FakeInfo()
+
+
+@pytest.fixture(autouse=True)
+def fake_folder_paths(monkeypatch, tmp_path):
+    module = types.ModuleType("folder_paths")
+    module.models_dir = str(tmp_path / "models")
+    module.get_input_directory = lambda: str(tmp_path)
+    module.filter_files_content_types = lambda files, content_types: files
+    module.get_annotated_filepath = lambda name: str(tmp_path / name)
+    module.exists_annotated_filepath = lambda name: (tmp_path / name).exists()
+    monkeypatch.setitem(sys.modules, "folder_paths", module)
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +60,9 @@ def fake_faster_whisper(monkeypatch):
     monkeypatch.setitem(sys.modules, "faster_whisper", module)
     yield
     FakeWhisperModel.init_args = None
+    FakeWhisperModel.init_calls = []
     FakeWhisperModel.transcribe_args = None
+    FakeWhisperModel.fail_first_transcribe = False
 
 
 def test_transcribe_path_uses_large_v3_and_returns_segments(tmp_path):
@@ -73,6 +92,38 @@ def test_transcribe_path_uses_large_v3_and_returns_segments(tmp_path):
     assert json.loads(segments_json)[0]["text"] == " Hello world."
     assert FakeWhisperModel.init_args[0][0] == "large-v3"
     assert FakeWhisperModel.transcribe_args[1]["language"] is None
+
+
+def test_auto_cuda_runtime_error_falls_back_to_cpu_int8(tmp_path, monkeypatch):
+    import nodes
+
+    nodes._load_model.cache_clear()
+    monkeypatch.setattr(nodes, "_resolve_device", lambda device: "cuda")
+    FakeWhisperModel.fail_first_transcribe = True
+    audio = tmp_path / "sample.wav"
+    audio.write_bytes(b"fake wav")
+
+    transcript, language, duration, segments_json = nodes._transcribe_path(
+        str(audio),
+        "large-v3",
+        "auto",
+        "auto",
+        "",
+        "transcribe",
+        5,
+        True,
+        False,
+        "",
+        0.0,
+    )
+
+    assert transcript == "Hello world."
+    assert language == "en"
+    assert duration == 1.25
+    assert json.loads(segments_json)[0]["start"] == 0.0
+    assert FakeWhisperModel.init_calls[0][1]["device"] == "cuda"
+    assert FakeWhisperModel.init_calls[1][1]["device"] == "cpu"
+    assert FakeWhisperModel.init_calls[1][1]["compute_type"] == "int8"
 
 
 def test_file_node_returns_comfyui_result(monkeypatch, tmp_path):
