@@ -1,4 +1,5 @@
 import json
+import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -154,3 +155,23 @@ def test_file_node_returns_comfyui_result(monkeypatch, tmp_path):
 
     assert result["ui"]["text"] == ("hello",)
     assert result["result"] == ("hello", "en", 1.0, "[]")
+
+
+def test_package_init_loads_local_mappings_not_global_nodes(monkeypatch):
+    global_nodes = types.ModuleType("nodes")
+    global_nodes.NODE_CLASS_MAPPINGS = {"KSampler": object}
+    global_nodes.NODE_DISPLAY_NAME_MAPPINGS = {"KSampler": "KSampler"}
+    monkeypatch.setitem(sys.modules, "nodes", global_nodes)
+
+    spec = importlib.util.spec_from_file_location(
+        "whisper_repack_package_init_test",
+        PACKAGE_ROOT / "__init__.py",
+        submodule_search_locations=[str(PACKAGE_ROOT)],
+    )
+    package = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(package)
+
+    assert "WhisperLargeV3RepackTranscribeFile" in package.NODE_CLASS_MAPPINGS
+    assert "WhisperLargeV3RepackTranscribeAudio" in package.NODE_CLASS_MAPPINGS
+    assert "KSampler" not in package.NODE_CLASS_MAPPINGS
